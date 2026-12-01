@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Bloco a Bloco - Celular</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1b1b1b; overflow: hidden; font-family: sans-serif;
+               touch-action: none; user-select: none; -webkit-user-select: none;
+               -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  body { display: flex; align-items: center; justify-content: center; }
+  /* O tamanho da caixa do jogo é ajustado pelo JavaScript */
+  #jogo { position: relative; overflow: hidden; }
+  canvas { width: 100%; height: 100%; display: block; }
+
+  /* Botões na tela (só aparecem em aparelhos de toque) */
+  #controles { position: absolute; left: 0; right: 0; bottom: 0; display: none;
+               justify-content: space-between; align-items: flex-end;
+               padding: 0 .8em .8em; box-sizing: border-box; pointer-events: none; }
+  .grupo { display: flex; gap: .6em; pointer-events: auto; }
+  .bt { font-size: 1.6em; width: 3em; height: 3em; border-radius: 50%; padding: 0;
+        border: 3px solid rgba(255,255,255,.85); background: rgba(0,0,0,.35); color: #fff; }
+  .bt:active { background: rgba(255,255,255,.35); }
+  #bPulo { font-size: 1.2em; width: 4em; height: 4em; font-weight: bold; }
+
+  /* Telas de início, fim de fase e fim de jogo */
+  .tela { position: absolute; inset: 0; display: none; align-items: flex-start;
+          justify-content: center; padding-top: 8%; background: rgba(0,0,0,.3); }
+  .painel { background: rgba(20,16,40,.9); color: #fff; border-radius: 1em; padding: 1em 1.2em;
+            width: 84%; box-sizing: border-box; text-align: center;
+            display: flex; flex-direction: column; gap: .6em; }
+  .painel h1 { margin: 0; font-size: 2.2em; color: #ffd400; }
+  .painel p { margin: 0; font-size: 1.05em; line-height: 1.3; }
+  .linha { display: flex; gap: .6em; justify-content: center; flex-wrap: wrap; align-items: center; }
+  button { font-family: inherit; cursor: pointer; }
+  .g { font-size: 1.4em; padding: .45em 1em; border: 0; border-radius: .6em;
+       background: #ffd400; color: #000; font-weight: bold; }
+  .op { font-size: 1.1em; padding: .5em .9em; border-radius: .6em; border: 2px solid #fff;
+        background: #333; color: #fff; font-weight: bold; }
+</style>
+</head>
+<body>
+<div id="jogo">
+  <canvas id="tela-jogo" width="360" height="640"></canvas>
+
+  <div id="controles">
+    <div class="grupo"><button class="bt" id="bEsq">◀</button><button class="bt" id="bDir">▶</button></div>
+    <div class="grupo"><button class="bt" id="bPulo">PULAR</button></div>
+  </div>
+
+  <!-- INÍCIO -->
+  <div class="tela" id="tInicio"><div class="painel">
+    <h1>Pega Caixa</h1>
+    <p>Suba de bloco em bloco até a <b>caixa dourada</b>. São <b>3 fases</b>, cada uma mais difícil!</p>
+    <p>Pegue as <b>moedas</b> e cuidado para não cair. Você tem 3 vidas em cada fase.</p>
+    <p>Use os botões <b>◀ ▶</b> para andar e <b>PULAR</b> para pular.</p>
+    <button class="g" id="bJogar">Jogar</button>
+    <p>Ir direto para:</p>
+    <div class="linha">
+      <button class="op" id="bF2">Fase 2</button>
+      <button class="op" id="bF3">Fase 3</button>
+    </div>
+  </div></div>
+
+  <!-- FASE CONCLUÍDA -->
+  <div class="tela" id="tFaseOk"><div class="painel">
+    <h1 id="okTitulo"></h1>
+    <p>Você chegou à caixa dourada!</p>
+    <p id="okMoedas"></p>
+    <button class="g" id="bProxima">Próxima fase</button>
+  </div></div>
+
+  <!-- JOGO COMPLETO -->
+  <div class="tela" id="tFinal"><div class="painel">
+    <h1>Parabéns!</h1>
+    <p><b>Você venceu o jogo!</b></p>
+    <p id="fiMoedas"></p>
+    <button class="g" id="bDeNovo">Jogar de novo</button>
+  </div></div>
+
+  <!-- FIM DE JOGO -->
+  <div class="tela" id="tFim"><div class="painel">
+    <h1>Fim de jogo</h1>
+    <p>As vidas acabaram, mas você chega lá!</p>
+    <p id="fMoedas"></p>
+    <button class="g" id="bRecomecar">Recomeçar a fase</button>
+  </div></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const cv = $('tela-jogo');
+const c = cv.getContext('2d');
+c.lineJoin = 'round';
+const L = 360, A = 640;               // tamanho da tela do jogo
+const CAM = 0.42;                     // em que altura da tela o personagem fica (0 = topo)
+const GRAV = 0.55, PULO = 12, VEL = 3.6, QUEDA_MAX = 14;   // "física" do jogo
+const ehToque = (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches) || navigator.maxTouchPoints > 0;
+
+// ---------- AS 3 FASES ----------
+// n = quantidade de blocos, sp = distância de altura entre eles, gap = espaço entre os blocos (mínimo e máximo)
+const FASES = [
+  { n: 20, sp: 90,  moedas: 10, caixa: 40, seed: 11, larg: [96, 96, 100, 88], gap: [10, 64], espinho: true,
+    texto: 'Chegue até a caixa dourada!' },
+  { n: 22, sp: 100, moedas: 12, caixa: 48, seed: 22, larg: [88, 96, 104], gap: [24, 58], mov: 0.65,
+    texto: 'Agora os blocos se mexem!' },
+  { n: 24, sp: 105, moedas: 15, caixa: 84, seed: 33, larg: [80, 88, 96], gap: [34, 74], some: 0.45, fogo: 0.3,
+    texto: 'Blocos que somem e fogo!' }
+];
+// Fase 1 desenhada à mão para o celular: [posição x, largura, tem espinho?] e moedas [bloco, x]
+const MANUAL_F1 = {
+  blocos: [[40,96],[184,96],[72,96],[216,96],[40,140,1],[212,96],[64,96],[224,100],[108,140,1],[252,96],
+           [140,96],[20,96],[148,140,1],[28,96],[164,96],[256,88],[100,140,1],[240,96],[108,96],[120,120]],
+  moedas: [[1,88],[3,120],[4,264],[6,260],[8,300],[11,188],[12,36],[15,240],[16,330],[18,320]]
+};
+
+// Céu e nevoa de cada fase: dia, pôr do sol e noite
+const PALETAS = [
+  { ceu: ['#3f93d0', '#4a9fd8', '#58abe0', '#68b8e8', '#7ac4ee'], nevoa: 'rgba(125,195,238,.22)', nuvem: 0.9,  estrelas: false },
+  { ceu: ['#4a3a8a', '#8a4a9a', '#c8567a', '#f08a5d', '#ffc07a'], nevoa: 'rgba(240,150,120,.22)', nuvem: 0.75, estrelas: false },
+  { ceu: ['#0d1033', '#151a4a', '#1f2760', '#2b3578', '#3b4590'], nevoa: 'rgba(30,30,90,.35)',   nuvem: 0.35, estrelas: true }
+];
+
+// ---------- PEQUENOS AJUDANTES PARA DESENHAR EM "PIXEL ART" ----------
+function pequeno(gw, gh) { const m = document.createElement('canvas'); m.width = gw; m.height = gh; return m; }
+function ampliar(m, px) {             // aumenta sem borrar (cada pixel vira um quadradinho)
+  const g = pequeno(m.width * px, m.height * px), x = g.getContext('2d');
+  x.imageSmoothingEnabled = false; x.drawImage(m, 0, 0, g.width, g.height);
+  return g;
+}
+function circulo(s, cx, cy, R, cor) { // bolinha de pixels (copas das árvores)
+  s.fillStyle = cor;
+  for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) if (x * x + y * y <= R * R + 1) s.fillRect(cx + x, cy + y, 1, 1);
+}
+function sorteio(semente) {           // números "aleatórios" que se repetem sempre iguais (a fase não muda)
+  let a = semente;
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+// ---------- IMAGENS PRONTAS (desenhadas uma vez por fase) ----------
+function criarCeu(f) {
+  const pal = PALETAS[f], gw = L / 4, gh = Math.ceil(A / 4), m = pequeno(gw, gh), s = m.getContext('2d');
+  pal.ceu.forEach((cor, i) => { s.fillStyle = cor; s.fillRect(0, Math.floor(i * gh / 5), gw, Math.ceil(gh / 5) + 1); });
+  s.fillStyle = 'rgba(255,255,255,.10)';
+  for (let y = 0; y < gh; y++) for (let x = (y % 2) * 2; x < gw; x += 4) s.fillRect(x, y, 1, 1);
+  if (pal.estrelas) {                                    // noite: estrelinhas
+    s.fillStyle = '#ffffff';
+    for (let i = 0; i < gw * gh / 90; i++) s.fillRect((i * 53) % gw, (i * 29 + (i * i) % 7) % gh, 1, 1);
+  }
+  return ampliar(m, 4);
+}
+const nuvemImg = (function () {
+  const m = pequeno(16, 7), s = m.getContext('2d');
+  s.fillStyle = '#ffffff';
+  s.fillRect(4, 0, 8, 2); s.fillRect(2, 2, 12, 2); s.fillRect(0, 4, 16, 2);
+  s.fillStyle = '#d6ecfa'; s.fillRect(0, 6, 16, 1);
+  return ampliar(m, 4);
+})();
+const nuvens = [];
+for (let i = 0; i < Math.round(L / 26); i++) nuvens.push({ x: (i * 97) % L, y: i * 140 + (i * 37) % 60, v: 0.05 + (i % 3) * 0.04 });
+
+// Paisagem lá embaixo: penhascos, árvores e o chão de grama
+function criarCenario(f) {
+  const gw = L / 4, gh = 185, gy = 175, m = pequeno(gw, gh), s = m.getContext('2d');
+  const r = (x, y, w, h, cor) => { s.fillStyle = cor; s.fillRect(x, y, w, h); };
+  function penhasco(x, w, topo) {
+    r(x, topo, w, gy - topo, '#9c5c38');
+    for (let i = 3; i < w; i += 5) r(x + i, topo + 3, 1, gy - topo - 3, '#7a4528');
+    for (let j = topo + 7; j < gy; j += 6) for (let i = 1; i < w - 2; i += 7) r(x + i, j, 2, 1, '#b8734a');
+    r(x, topo, w, 2, '#2e8b4e'); r(x, topo, w, 1, '#4cb36a');
+  }
+  const wEsq = 18, wDir = Math.round(gw * 0.24), tEsq = gy - 34, tDir = gy - 46;
+  penhasco(0, wEsq, tEsq); penhasco(wEsq, 8, gy - 12);
+  penhasco(gw - wDir, wDir, tDir); penhasco(gw - wDir - 8, 8, gy - 16);
+  const n = Math.max(5, Math.round(gw / 18));
+  for (let i = 0; i < n; i++) {
+    const x = Math.round((i + 0.5) * gw / n + ((i * 7) % 5 - 2)), R = 6 + (i * 3) % 4, tronco = 8 + (i * 5) % 5;
+    let base = gy;
+    if (x < wEsq) base = tEsq; else if (x >= gw - wDir) base = tDir;
+    r(x - 1, base - tronco, 2, tronco, '#6b3a22');
+    circulo(s, x, base - tronco - R + 2, R, '#1f6e3a');
+    circulo(s, x, base - tronco - R + 2, R - 1, '#2f9e4f');
+    circulo(s, x - 2, base - tronco - R, Math.max(2, R - 4), '#58c36f');
+  }
+  s.fillStyle = PALETAS[f].nevoa; s.fillRect(0, 0, gw, gy);          // névoa (parece mais longe)
+  r(0, gy, gw, 2, '#2e8b4e'); r(0, gy, gw, 1, '#4cb36a');            // chão
+  r(0, gy + 2, gw, gh - gy - 2, '#8a5230');
+  for (let j = gy + 4; j < gh; j += 3) r(0, j, gw, 1, '#6b3a22');
+  return ampliar(m, 4);                                              // 740 de altura
+}
+
+// Bloco flutuante. Tipos: 'normal' (marrom), 'movel' (azulado) e 'some' (areia, com rachaduras)
+const CORES_BLOCO = {
+  normal: { topo: ['#4cb36a', '#2e8b4e'], pedra: ['#9c5c38', '#8a5230'], escuro: '#7a4528' },
+  movel:  { topo: ['#4cb36a', '#2e8b4e'], pedra: ['#6a84ad', '#566f98'], escuro: '#43587c' },
+  some:   { topo: ['#f4e3ac', '#d9b878'], pedra: ['#d9b878', '#c4a064'], escuro: '#8f6d38' }
+};
+function criarPlataforma(w, tipo) {
+  const co = CORES_BLOCO[tipo], gw = w / 4, m = pequeno(gw, 7), s = m.getContext('2d');
+  const r = (x, y, ww, hh, cor) => { s.fillStyle = cor; s.fillRect(x, y, ww, hh); };
+  r(0, 0, gw, 1, co.topo[0]); r(0, 1, gw, 1, co.topo[1]);
+  for (let k = 0; k < 5; k++) {
+    const ini = Math.max(0, k - 1);
+    r(ini, 2 + k, gw - 2 * ini, 1, co.pedra[k % 2 ? 1 : 0]);
+  }
+  for (let x = 2; x < gw - 2; x += 5) r(x, 3, 1, 1, co.escuro);
+  if (tipo === 'some') for (let x = 3; x < gw - 3; x += 6) { r(x, 4, 1, 2, co.escuro); r(x + 1, 5, 1, 1, co.escuro); }
+  else for (let x = 1; x < gw - 1; x += 7) r(x, 2, 1, 1, co.topo[1]);
+  return ampliar(m, 4);
+}
+
+// ---------- ESTADO DO JOGO ----------
+// estado: 'inicio', 'jogando', 'vitoria' ou 'fim'
+let estado = 'inicio', tempo = 0, camY = 0;
+let fase = 0, G = 0, MUNDO = 0;                       // G = altura do chão; MUNDO = altura total da fase
+let plats = [], espinhos = [], chamas = [], moedas = [], caixa = null;
+let ceuImg = null, cenarioImg = null;
+let vidas = 3, coletadas = 0, invul = 0, flash = 0, vit = 0, banner = 0, ultimaIdx = 0, final = false;
+let somaMoedas = 0, somaTotal = 0;                    // moedas de todas as fases
+const p = { x: 0, y: 0, w: 22, h: 34, vx: 0, vy: 0, solo: true, dir: 1, coy: 0, buf: 0, anim: 0, sobre: null };
+const ent = { esq: false, dir: false };               // o que o jogador está apertando
+const parts = [], confete = [];                       // poeira, brilhos e confete
+
+// Monta a fase (blocos, moedas, espinhos, fogo e caixa)
+function gerarFase(f) {
+  const cfg = FASES[f];
+  G = 160 + cfg.n * cfg.sp; MUNDO = G + 40;
+  plats = [{ x: 0, bx: 0, y: G, w: L, chao: true }];
+  espinhos = []; chamas = []; moedas = [];
+  const novoEspinho = pl => espinhos.push({ pl, x: 0, dir: 1, v: 0.9 + espinhos.length * 0.15, w: 22, h: 18 });
+
+  if (f === 0 && MANUAL_F1) {                         // fase 1 feita à mão
+    MANUAL_F1.blocos.forEach((d, i) => {
+      plats.push({ x: d[0], bx: d[0], y: G - 90 * (i + 1), w: d[1], tipo: 'normal' });
+      if (d[2]) novoEspinho(plats[i + 1]);
+    });
+    MANUAL_F1.moedas.forEach(([b, x]) => moedas.push({ pl: plats[b], ox: x - plats[b].x }));
+  } else {                                            // as outras fases são montadas pelo programa
+    const R = sorteio(cfg.seed);
+    let prev = { x: L / 2 - 48, w: 96 };
+    for (let i = 1; i <= cfg.n; i++) {
+      const ultimo = i === cfg.n;
+      const comEspinho = cfg.espinho && i % 4 === 1 && i > 1 && !ultimo;
+      let w = ultimo ? cfg.caixa + 60 : comEspinho ? 140 : cfg.larg[Math.floor(R() * cfg.larg.length)];
+      w = Math.ceil(w / 4) * 4;
+      let x;
+      if (ultimo) x = (L - w) / 2;
+      else {
+        const g = cfg.gap[0] + R() * (cfg.gap[1] - cfg.gap[0]);
+        const centroPrev = prev.x + prev.w / 2;
+        let lado = (centroPrev < L / 2) === (R() < 0.65) ? 1 : -1;     // tende a cruzar a tela
+        const tenta = ld => ld > 0 ? prev.x + prev.w + g : prev.x - g - w;
+        x = tenta(lado);
+        if (x < 10 || x + w > L - 10) { lado = -lado; x = tenta(lado); }
+        if (x < 10 || x + w > L - 10) x = prev.x + prev.w / 2 - w / 2 + (R() - .5) * 40;
+        if (R() < 0.25) x = prev.x + (R() - .5) * prev.w;               // às vezes bem em cima do anterior
+      }
+      const pl = { x, y: G - i * cfg.sp, w, tipo: 'normal' };
+      if (!ultimo && i > 2 && !comEspinho) {
+        if (cfg.mov && R() < cfg.mov) {                                  // bloco que anda de um lado para o outro
+          pl.tipo = 'movel'; pl.amp = 28 + R() * 28; pl.vel = 0.022 + R() * 0.014; pl.ph = R() * 6.28;
+        } else if (cfg.some && R() < cfg.some) {                        // bloco que some
+          pl.tipo = 'some'; pl.est = 'ok'; pl.t = 0;
+        } else if (cfg.fogo && R() < cfg.fogo && w >= 88) {             // bloco com fogo
+          chamas.push({ pl, ox: 14 + R() * (w - 48), w: 20, h: 28, off: Math.floor(R() * 170) });
+        }
+      }
+      const folga = pl.amp ? pl.amp : 0;                                 // não deixa o bloco sair da tela
+      pl.x = Math.round(Math.max(10 + folga, Math.min(L - 10 - w - folga, pl.x)) / 4) * 4;
+      pl.bx = pl.x;
+      plats.push(pl);
+      if (comEspinho) novoEspinho(pl);
+      prev = pl;
+    }
+    for (let k = 0; k < cfg.moedas; k++) {                               // moedas espalhadas pelos blocos
+      const pl = plats[1 + Math.floor(k * (cfg.n - 1) / cfg.moedas)];
+      moedas.push({ pl, ox: 12 + R() * (pl.w - 24) });
+    }
+  }
+  plats.forEach(pl => { if (!pl.chao) pl.img = criarPlataforma(pl.w, pl.tipo); });
+  const topo = plats[plats.length - 1], s = cfg.caixa;
+  caixa = { x: topo.x + topo.w / 2 - s / 2, y: topo.y - s, w: s, h: s };
+}
+
+function posicionarBlocos() {                         // blocos que andam começam na posição certa
+  for (const pl of plats) if (pl.amp) { pl.x = pl.bx + Math.sin(tempo * pl.vel + pl.ph) * pl.amp; pl.dx = 0; }
+}
+function preparar() {                                 // coloca tudo no começo da fase
+  p.x = L / 2 - p.w / 2; p.y = G - p.h; p.vx = 0; p.vy = 0; p.dir = 1; p.solo = true; p.coy = 6; p.buf = 0; p.sobre = null;
+  ultimaIdx = 0; vidas = 3; coletadas = 0; invul = 0; flash = 0; vit = 0; final = false;
+  parts.length = 0; confete.length = 0;
+  camY = MUNDO - A;
+  moedas.forEach(m => m.pegou = false);
+  espinhos.forEach((h, i) => { h.x = h.pl.x + 10 + i * 7; h.dir = i % 2 ? -1 : 1; });
+  posicionarBlocos();
+}
+function carregarFase(f) {
+  fase = f; gerarFase(f);
+  ceuImg = criarCeu(f); cenarioImg = criarCenario(f);
+  preparar();
+}
+function atualizarControles() { $('controles').style.display = (ehToque && estado === 'jogando') ? 'flex' : 'none'; }
+function mostrar(id) {
+  document.querySelectorAll('.tela').forEach(t => t.style.display = 'none');
+  if (id) $(id).style.display = 'flex';
+  atualizarControles();
+}
+function iniciarFase(f) { carregarFase(f); estado = 'jogando'; banner = 150; mostrar(null); }
+function jogarDeNovo() { somaMoedas = 0; somaTotal = 0; iniciarFase(0); }
+
+// ---------- POEIRA, BRILHOS E CONFETE ----------
+function poeira(x, y, n) {
+  for (let i = 0; i < n && parts.length < 300; i++)
+    parts.push({ t: 'p', x: x + (Math.random() - .5) * 10, y: y - 2, vx: (Math.random() - .5) * 3, vy: -Math.random() * 1.2, v: 0, max: 28 });
+}
+function brilhos(x, y, n, cor) {
+  for (let i = 0; i < n && parts.length < 300; i++)
+    parts.push({ t: 'b', x: x + (Math.random() - .5) * 20, y: y + (Math.random() - .5) * 20, vx: (Math.random() - .5) * 1.2,
+                 vy: (Math.random() - .5) * 1.2 - 0.3, v: 0, max: 30 + Math.random() * 20,
+                 cor: cor || (Math.random() < .5 ? '#fff6a8' : '#ffffff') });
+}
+const CORES_CONFETE = ['#ff4d4d', '#ffd400', '#4dd2ff', '#7cff6b', '#ff7ad9', '#ffffff', '#ff9a3c'];
+function novoConfete(n) {
+  for (let i = 0; i < n && confete.length < 220; i++)
+    confete.push({ x: Math.random() * L, y: -10, vx: (Math.random() - .5) * 1.5, vy: 1.5 + Math.random() * 2,
+                   rot: Math.random() * 6, vr: (Math.random() - .5) * 0.3, cor: CORES_CONFETE[Math.floor(Math.random() * CORES_CONFETE.length)],
+                   tam: 5 + Math.random() * 5, ph: Math.random() * 6 });
+}
+
+// ---------- REGRAS (rodam 60 vezes por segundo) ----------
+function perderVida(queda) {
+  vidas--; invul = 120; flash = 12;
+  if (vidas <= 0) {
+    estado = 'fim'; $('fMoedas').textContent = 'Moedas: ' + coletadas + '/' + moedas.length;
+    mostrar('tFim'); return;
+  }
+  if (queda) {                                         // caiu: volta para um bloco firme que aparece na tela
+    let i = ultimaIdx;
+    while (i < plats.length - 1 && (plats[i].y > camY + A - 80 || plats[i].tipo === 'some')) i++;
+    const pl = plats[i]; ultimaIdx = i;
+    p.x = pl.x + pl.w / 2 - p.w / 2; p.y = pl.y - p.h; p.vx = 0; p.vy = 0; p.solo = true; p.coy = 6; p.sobre = pl;
+    brilhos(p.x + p.w / 2, p.y + p.h / 2, 8);
+  } else { p.vy = -8; }                                // queimou ou bateu: leva um pulinho
+}
+function vencer() {
+  estado = 'vitoria'; vit = 0; atualizarControles();
+  final = fase === FASES.length - 1;
+  somaMoedas += coletadas; somaTotal += moedas.length;
+  brilhos(caixa.x + caixa.w / 2, caixa.y + caixa.h / 2, final ? 60 : 30, '#fff6a8');
+}
+function apertarPulo() { p.buf = 6; }                  // "lembra" o toque por 6 quadros
+
+function atualizarBlocos() {
+  for (const pl of plats) {
+    if (pl.amp) { const ant = pl.x; pl.x = pl.bx + Math.sin(tempo * pl.vel + pl.ph) * pl.amp; pl.dx = pl.x - ant; }
+    if (pl.tipo === 'some') {                          // treme, some e volta
+      if (pl.est === 'treme') { pl.t++; if (pl.t >= 40) { pl.est = 'sumido'; pl.t = 0; poeira(pl.x + pl.w / 2, pl.y, 6); } }
+      else if (pl.est === 'sumido') { pl.t++; if (pl.t >= 160) { pl.est = 'ok'; pl.t = 0; brilhos(pl.x + pl.w / 2, pl.y, 6); } }
+    }
+  }
+}
+function jogador() {
+  if (p.solo && p.sobre && p.sobre.dx) p.x += p.sobre.dx;   // bloco que anda leva o personagem junto
+  const alvo = (ent.dir ? 1 : 0) - (ent.esq ? 1 : 0);
+  p.vx += (alvo * VEL - p.vx) * 0.3;
+  if (alvo) p.dir = alvo;
+  const fundoAntes = p.y + p.h, estavaNoChao = p.solo;
+  p.x = Math.max(0, Math.min(L - p.w, p.x + p.vx));
+  p.vy = Math.min(QUEDA_MAX, p.vy + GRAV);
+  p.y += p.vy;
+  p.solo = false; p.sobre = null;
+  if (p.vy >= 0) {                                     // só pousa de cima para baixo
+    for (let i = 0; i < plats.length; i++) {
+      const pl = plats[i];
+      if (pl.est === 'sumido') continue;               // bloco que sumiu não segura ninguém
+      if (p.x + p.w > pl.x + 2 && p.x < pl.x + pl.w - 2 && fundoAntes <= pl.y + 6 && p.y + p.h >= pl.y) {
+        if (!estavaNoChao && p.vy > 3) poeira(p.x + p.w / 2, pl.y, 5);   // poeira ao pousar
+        p.y = pl.y - p.h; p.vy = 0; p.solo = true; p.sobre = pl; ultimaIdx = i;
+        if (pl.tipo === 'some' && pl.est === 'ok') { pl.est = 'treme'; pl.t = 0; }
+        break;
+      }
+    }
+  }
+  if (p.solo) p.coy = 6; else if (p.coy > 0) p.coy--;  // pode pular um instante depois de sair do bloco
+  if (p.buf > 0) p.buf--;
+  if (p.buf > 0 && p.coy > 0) {                        // PULO!
+    p.vy = -PULO; p.coy = 0; p.buf = 0; p.solo = false; p.sobre = null;
+    poeira(p.x + p.w / 2, p.y + p.h, 6); brilhos(p.x + p.w / 2, p.y + p.h / 2, 5);
+  }
+  if (!p.solo && tempo % 3 === 0) brilhos(p.x + p.w / 2, p.y + p.h / 2, 1);   // rastro de brilhos no ar
+  p.anim += Math.abs(p.vx) * 0.15;
+  if (invul > 0) invul--;
+  if (estado === 'jogando' && p.y > camY + A + 40) perderVida(true);           // caiu para fora da tela
+}
+function chamaEstado(h) {                              // 2 = acesa, 1 = aviso, 0 = apagada
+  const t = (tempo + h.off) % 170;
+  return t < 90 ? 2 : (t >= 140 ? 1 : 0);
+}
+function perigos() {
+  for (const h of espinhos) {
+    h.x += h.dir * h.v;
+    const pl = h.pl;
+    if (h.x < pl.x + 2) { h.x = pl.x + 2; h.dir = 1; }
+    if (h.x > pl.x + pl.w - h.w - 2) { h.x = pl.x + pl.w - h.w - 2; h.dir = -1; }
+    if (invul <= 0 && estado === 'jogando' && p.x < h.x + h.w - 3 && p.x + p.w > h.x + 3 &&
+        p.y < pl.y && p.y + p.h > pl.y - h.h + 4) perderVida(false);
+  }
+  for (const h of chamas) {
+    if (chamaEstado(h) !== 2) continue;
+    const fx = h.pl.x + h.ox + 3, fy = h.pl.y - h.h + 6;
+    if (tempo % 8 === 0) brilhos(h.pl.x + h.ox + h.w / 2, h.pl.y - h.h, 1, '#ffa733');
+    if (invul <= 0 && estado === 'jogando' && p.x < fx + h.w - 6 && p.x + p.w > fx &&
+        p.y < h.pl.y && p.y + p.h > fy) perderVida(false);
+  }
+}
+function pegarMoedas() {
+  for (const m of moedas) {
+    if (m.pegou) continue;
+    const mx = m.pl.x + m.ox, my = m.pl.y - 28;
+    if (Math.abs(p.x + p.w / 2 - mx) < 17 && Math.abs(p.y + p.h / 2 - my) < 22) {
+      m.pegou = true; coletadas++; brilhos(mx, my, 10, '#ffe066');
+    }
+  }
+}
+function camera() {                                    // a tela só sobe (como numa escalada)
+  const alvo = p.y - A * CAM;
+  if (alvo < camY) camY += (alvo - camY) * 0.12;
+  camY = Math.max(0, camY);
+}
+function passo() {
+  tempo++;
+  atualizarBlocos();
+  if (estado === 'jogando') {
+    jogador();
+    if (estado === 'jogando') perigos();
+    if (estado === 'jogando') {
+      pegarMoedas(); camera();
+      if (p.x < caixa.x + caixa.w && p.x + p.w > caixa.x && p.y < caixa.y + caixa.h && p.y + p.h > caixa.y) vencer();
+    }
+  }
+  if (estado === 'vitoria') {                          // comemoração: o personagem pula de alegria
+    ent.esq = false; ent.dir = false;
+    if (p.solo && tempo % 45 === 0) apertarPulo();
+    jogador();
+    vit++;
+    if (vit % 5 === 0) brilhos(caixa.x + caixa.w / 2, caixa.y + caixa.h / 2, 5);
+    if (final) novoConfete(2);                         // chuva de confete
+    if (vit === (final ? 150 : 70)) {
+      if (final) { $('fiMoedas').textContent = 'Moedas no jogo: ' + somaMoedas + '/' + somaTotal; mostrar('tFinal'); }
+      else { $('okTitulo').textContent = 'Fase ' + (fase + 1) + ' concluída!'; $('okMoedas').textContent = 'Moedas: ' + coletadas + '/' + moedas.length; mostrar('tFaseOk'); }
+    }
+  }
+  if (flash > 0) flash--;
+  if (banner > 0) banner--;
+  if (tempo % 10 === 0)                                // a caixa brilha
+    brilhos(caixa.x + caixa.w / 2 + (Math.random() - .5) * caixa.w, caixa.y + caixa.h / 2 + (Math.random() - .5) * caixa.h, 1, '#fff6a8');
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const q = parts[i]; q.x += q.vx; q.y += q.vy; q.vx *= 0.96; q.v++;
+    if (q.v >= q.max) parts.splice(i, 1);
+  }
+  for (let i = confete.length - 1; i >= 0; i--) {
+    const q = confete[i]; q.y += q.vy; q.x += q.vx + Math.sin(tempo * 0.05 + q.ph) * 0.8; q.rot += q.vr;
+    if (q.y > A + 20) confete.splice(i, 1);
+  }
+}
+
+// ---------- DESENHO ----------
+function texto(t, x, y, al, sz, cor) {
+  c.font = 'bold ' + sz + 'px sans-serif'; c.textAlign = al;
+  c.strokeStyle = '#000'; c.lineWidth = 4; c.strokeText(t, x, y);
+  c.fillStyle = cor || '#fff'; c.fillText(t, x, y);
+}
+function estrela(x, y, s, cor) {                       // brilho em forma de "+"
+  c.fillStyle = cor;
+  c.fillRect(x - 1, y - s, 2, s * 2); c.fillRect(x - s, y - 1, s * 2, 2);
+}
+function desenharJogador() {
+  if (invul > 0 && estado === 'jogando' && Math.floor(invul / 4) % 2 === 0) return;   // pisca depois de levar dano
+  const u = 2, PELE = '#f1c27d', CAMISA = '#e8572a', CALCA = '#2c3e6b', BONE = '#1e66d6', BRIM = '#134a9e';
+  c.save(); c.translate(p.x + p.w / 2, p.y + p.h); c.scale(p.dir, 1);
+  const R = (x, y, w, h, cor) => { c.fillStyle = cor; c.fillRect(x * u, y * u, w * u, h * u); };
+  const noAr = !p.solo;
+  const andando = p.solo && Math.abs(p.vx) > 0.8 ? Math.floor(p.anim) % 2 : -1;
+  if (noAr)               { R(-3,-4,2,3,CALCA); R(1,-4,2,3,CALCA); R(-3,-1,3,1,'#222'); R(1,-1,3,1,'#222'); }       // pernas
+  else if (andando === 0) { R(-4,-4,2,3,CALCA); R(2,-4,2,3,CALCA); R(-5,-1,3,1,'#222'); R(2,-1,3,1,'#222'); }
+  else if (andando === 1) { R(-2,-4,4,3,CALCA); R(-2,-1,5,1,'#222'); }
+  else                    { R(-3,-4,2,3,CALCA); R(1,-4,2,3,CALCA); R(-3,-1,3,1,'#222'); R(1,-1,3,1,'#222'); }
+  R(-3,-7,6,3,CALCA);                                                       // calça
+  R(-3,-13,6,6,CAMISA);                                                     // camisa
+  if (noAr) { R(-5,-17,2,5,PELE); R(3,-17,2,5,PELE); }                      // braços para cima
+  else      { R(-5,-12,2,5,PELE); R(3,-12,2,5,PELE); }
+  R(-3,-17,6,4,PELE); R(1,-16,1,1,'#222'); R(-4,-17,1,2,'#4b2e1a');         // rosto e cabelo
+  R(-3,-20,6,2,BONE); R(-4,-18,8,1,BONE); R(2,-17,4,1,BRIM);                // boné azul
+  c.restore();
+}
+function desenharEspinho(h) {
+  const x = h.x, y = h.pl.y;
+  c.fillStyle = '#e0e0e0';                                                  // pontas
+  for (let k = 0; k < 3; k++) { c.beginPath(); c.moveTo(x + k * 7 + 1, y - 12); c.lineTo(x + k * 7 + 4.5, y - 19); c.lineTo(x + k * 7 + 8, y - 12); c.fill(); }
+  c.fillStyle = '#c62828'; c.fillRect(x, y - 12, h.w, 12);                  // corpo vermelho
+  c.fillStyle = '#7f1414'; c.fillRect(x, y - 3, h.w, 3);
+  c.fillStyle = '#fff'; c.fillRect(x + 5, y - 9, 4, 4); c.fillRect(x + 13, y - 9, 4, 4);   // olhos
+  c.fillStyle = '#000'; c.fillRect(x + 6 + h.dir, y - 8, 2, 2); c.fillRect(x + 14 + h.dir, y - 8, 2, 2);
+}
+function desenharChama(h) {
+  const x = h.pl.x + h.ox, y = h.pl.y, e = chamaEstado(h), f = Math.sin(tempo * 0.4 + h.off);
+  c.fillStyle = '#3a1a0a'; c.fillRect(x + 2, y - 4, h.w - 4, 4);            // brasa de base
+  if (e === 0) { c.fillStyle = '#b3260e'; c.fillRect(x + 6, y - 6, h.w - 12, 3); return; }   // apagada
+  const alt = e === 2 ? h.h + f * 3 : 10 + f * 2;                           // acesa ou só um aviso pequeno
+  for (const [cor, k] of [['#ff6a13', 1], ['#ffb21a', .72], ['#ffe680', .42]]) {
+    const w = (h.w - 2) * k + 2, a = alt * k, mx = x + h.w / 2;
+    c.fillStyle = cor; c.beginPath();
+    c.moveTo(mx - w / 2, y - 4); c.lineTo(mx - w / 4 + f * 1.5, y - 4 - a * 0.6); c.lineTo(mx + f * 2, y - 4 - a);
+    c.lineTo(mx + w / 4 + f * 1.5, y - 4 - a * 0.55); c.lineTo(mx + w / 2, y - 4); c.fill();
+  }
+}
+function desenharCaixa() {
+  const s = caixa.w / 40, pulso = 0.6 + 0.4 * Math.sin(tempo * 0.08);
+  c.save(); c.translate(caixa.x, caixa.y); c.scale(s, s);                   // desenha em 40x40 e aumenta se for a gigante
+  const g = c.createRadialGradient(20, 20, 4, 20, 20, 70);                  // brilho em volta
+  g.addColorStop(0, 'rgba(255,230,120,' + (0.6 * pulso) + ')'); g.addColorStop(1, 'rgba(255,230,120,0)');
+  c.fillStyle = g; c.fillRect(-55, -55, 150, 150);
+  c.save(); c.translate(20, 20); c.rotate(tempo * 0.01);                    // raios girando
+  c.fillStyle = 'rgba(255,245,170,' + (0.35 * pulso) + ')';
+  for (let k = 0; k < 8; k++) { c.rotate(Math.PI / 4); c.fillRect(-2, -50, 4, 18); }
+  c.restore();
+  c.fillStyle = '#e0a800'; c.fillRect(0, 0, 40, 40);                        // a caixa dourada
+  c.fillStyle = '#ffd54a'; c.fillRect(3, 3, 34, 34);
+  c.fillStyle = '#b07d00'; c.fillRect(3, 17, 34, 6); c.fillRect(17, 3, 6, 34);
+  c.fillStyle = '#fff3b0'; c.fillRect(3, 3, 34, 4); c.fillRect(3, 3, 4, 14);
+  c.strokeStyle = '#7a5200'; c.lineWidth = 3; c.strokeRect(0, 0, 40, 40);
+  c.restore();
+}
+function desenharMoeda(m, i) {
+  const mx = m.pl.x + m.ox, my = m.pl.y - 28;
+  const bob = Math.sin(tempo * 0.07 + i) * 3, sx = Math.max(0.25, Math.abs(Math.cos(tempo * 0.06 + i)));
+  c.save(); c.translate(mx, my + bob); c.scale(sx, 1);                      // moeda girando
+  c.fillStyle = '#a87400'; c.beginPath(); c.arc(0, 0, 10, 0, 7); c.fill();
+  c.fillStyle = '#ffd23f'; c.beginPath(); c.arc(0, 0, 8, 0, 7); c.fill();
+  c.fillStyle = '#ffee95'; c.beginPath(); c.arc(-2, -2, 3, 0, 7); c.fill();
+  c.restore();
+  if ((tempo + i * 17) % 90 < 8) estrela(mx + 8, my + bob - 8, 3, '#fff');  // brilhinho
+}
+function coracao(x, y, cheio) {
+  const m = ['.XX.XX.', 'XXXXXXX', 'XXXXXXX', '.XXXXX.', '..XXX..', '...X...'];
+  c.fillStyle = cheio ? '#e53935' : 'rgba(80,80,80,.7)';
+  m.forEach((lin, j) => { for (let i = 0; i < 7; i++) if (lin[i] === 'X') c.fillRect(x + i * 3, y + j * 3, 3, 3); });
+}
+function desenhar() {
+  c.drawImage(ceuImg, 0, 0);
+  c.globalAlpha = PALETAS[fase].nuvem;                                      // nuvens (andam mais devagar que a tela)
+  for (const n of nuvens) {
+    const sy = (((n.y - camY * 0.5) % (A + 120)) + A + 120) % (A + 120) - 100, sx = ((n.x + tempo * n.v) % (L + 80)) - 40;
+    c.drawImage(nuvemImg, Math.round(sx), Math.round(sy));
+  }
+  c.globalAlpha = 1;
+
+  c.save(); c.translate(0, -Math.round(camY));                              // tudo daqui em diante segue a câmera
+  c.drawImage(cenarioImg, 0, MUNDO - 740);
+  for (const pl of plats) {
+    if (pl.chao || pl.est === 'sumido' || pl.y - camY < -40 || pl.y - camY > A + 40) continue;
+    if (pl.est === 'treme') {                                               // treme e pisca antes de sumir
+      c.globalAlpha = pl.t > 25 && Math.floor(tempo / 3) % 2 ? 0.45 : 1;
+      c.drawImage(pl.img, pl.x + (tempo % 4 < 2 ? -1.5 : 1.5), pl.y); c.globalAlpha = 1;
+    } else c.drawImage(pl.img, pl.x, pl.y);
+  }
+  desenharCaixa();
+  chamas.forEach(desenharChama);
+  moedas.forEach((m, i) => { if (!m.pegou) desenharMoeda(m, i); });
+  espinhos.forEach(desenharEspinho);
+  for (const q of parts) {                                                  // poeira e brilhos
+    const a = 1 - q.v / q.max;
+    if (q.t === 'p') { const s = 3 + (1 - a) * 5; c.globalAlpha = a * 0.7; c.fillStyle = '#e8d9b5'; c.fillRect(q.x - s / 2, q.y - s / 2, s, s); }
+    else { c.globalAlpha = a; estrela(q.x, q.y, 1 + Math.round(3 * a), q.cor); }
+  }
+  c.globalAlpha = 1;
+  desenharJogador();
+  c.restore();
+
+  if (flash > 0) { c.fillStyle = 'rgba(255,0,0,' + (flash / 12 * 0.3) + ')'; c.fillRect(0, 0, L, A); }
+  if (estado !== 'inicio') {                                                // placar
+    c.fillStyle = '#a87400'; c.beginPath(); c.arc(24, 26, 12, 0, 7); c.fill();
+    c.fillStyle = '#ffd23f'; c.beginPath(); c.arc(24, 26, 9, 0, 7); c.fill();
+    texto(coletadas + '/' + moedas.length, 44, 34, 'left', 24);
+    texto('Fase ' + (fase + 1), 14, 58, 'left', 15);
+    for (let i = 0; i < 3; i++) coracao(L - 92 + i * 28, 16, i < vidas);
+  }
+  if (banner > 0 && estado === 'jogando') {                                 // aviso do começo da fase
+    c.globalAlpha = Math.min(1, banner / 30);
+    texto('FASE ' + (fase + 1), L / 2, A * 0.3, 'center', 40, '#ffd400');
+    texto(FASES[fase].texto, L / 2, A * 0.3 + 30, 'center', 17);
+    c.globalAlpha = 1;
+  }
+  for (const q of confete) {                                                // confete da vitória final
+    c.save(); c.translate(q.x, q.y); c.rotate(q.rot); c.fillStyle = q.cor;
+    c.fillRect(-q.tam / 2, -q.tam / 4, q.tam, q.tam / 2); c.restore();
+  }
+}
+
+// ---------- REPETIÇÃO ----------
+let ultimo = performance.now(), acum = 0;
+function loop(agora) {
+  acum += Math.min(50, agora - ultimo); ultimo = agora;
+  while (acum >= 16.667) { passo(); acum -= 16.667; }    // mesma velocidade em telas de 60 ou 120 quadros
+  desenhar();
+  requestAnimationFrame(loop);
+}
+
+// ---------- CONTROLES ----------
+addEventListener('keydown', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === 'a') ent.esq = true;
+  if (k === 'arrowright' || k === 'd') ent.dir = true;
+  if ((k === ' ' || k === 'arrowup' || k === 'w') && !e.repeat) apertarPulo();
+  if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
+});
+addEventListener('keyup', e => {
+  const k = e.key.toLowerCase();
+  if (k === 'arrowleft' || k === 'a') ent.esq = false;
+  if (k === 'arrowright' || k === 'd') ent.dir = false;
+});
+function ligar(botao, ini, fim) {                        // botões na tela (aceitam vários dedos ao mesmo tempo)
+  botao.addEventListener('pointerdown', e => { e.preventDefault(); if (botao.setPointerCapture) botao.setPointerCapture(e.pointerId); ini(); });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => botao.addEventListener(ev, fim));
+}
+ligar($('bEsq'),  () => ent.esq = true,  () => ent.esq = false);
+ligar($('bDir'),  () => ent.dir = true,  () => ent.dir = false);
+ligar($('bPulo'), apertarPulo, () => {});
+$('bJogar').onclick = jogarDeNovo;
+$('bF2').onclick = () => { somaMoedas = 0; somaTotal = 0; iniciarFase(1); };
+$('bF3').onclick = () => { somaMoedas = 0; somaTotal = 0; iniciarFase(2); };
+$('bProxima').onclick = () => iniciarFase(fase + 1);
+$('bDeNovo').onclick = jogarDeNovo;
+$('bRecomecar').onclick = () => iniciarFase(fase);
+document.addEventListener('visibilitychange', () => { ent.esq = ent.dir = false; });
+
+// ---------- TAMANHO: o jogo sempre cabe na tela, sem rolagem ----------
+function ajustar() {
+  const w = Math.min(innerWidth, innerHeight * 9 / 16), h = w * 16 / 9, j = $('jogo');
+  j.style.width = w + 'px'; j.style.height = h + 'px';
+  j.style.fontSize = (h / 640 * 16) + 'px';
+}
+addEventListener('resize', ajustar);
+ajustar();
+
+carregarFase(0);
+mostrar('tInicio');
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
